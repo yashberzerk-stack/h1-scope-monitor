@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import time
@@ -7,12 +8,28 @@ import requests
 H1_USERNAME = os.environ["H1_USERNAME"]
 H1_API_TOKEN = os.environ["H1_API_TOKEN"]
 DISCORD_WEBHOOK = os.environ["DISCORD_WEBHOOK"]
-STATE_FILE = "h1_all_scopes.json"
+
+# Where the state snapshot lives: a SEPARATE (private) repo, read/written
+# via the GitHub Contents API, so the code repo never holds target data.
+DATA_REPO = os.environ["DATA_REPO"]                # e.g. "yashberzerk-stack/h1-scope-data"
+DATA_REPO_TOKEN = os.environ["DATA_REPO_TOKEN"]    # fine-grained PAT, Contents: Read & write, scoped to DATA_REPO only
+DATA_FILE_PATH = os.environ.get("DATA_FILE_PATH", "h1_all_scopes.json")
+DATA_BRANCH = os.environ.get("DATA_BRANCH", "main")
+
 ONLY_BOUNTY_PROGRAMS = True
 
 SESSION = requests.Session()
 SESSION.auth = (H1_USERNAME, H1_API_TOKEN)
 SESSION.headers.update({"Accept": "application/json"})
+
+GH_SESSION = requests.Session()
+GH_SESSION.headers.update(
+    {
+        "Authorization": f"Bearer {DATA_REPO_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+)
 
 
 def api_get(url, params=None):
@@ -73,12 +90,39 @@ def send_discord(message):
         time.sleep(0.5)
 
 
+def load_remote_state():
+    """Fetch the current state file from the private data repo.
+
+    Returns (data_dict, sha_or_None). sha is None only if the file truly
+    doesn't exist yet (first-ever run) -- make sure you seeded it instead.
+    """
+    url = f"https://api.github.com/repos/{DATA_REPO}/contents/{DATA_FILE_PATH}"
+    r = GH_SESSION.get(url, params={"ref": DATA_BRANCH}, timeout=20)
+    if r.status_code == 404:
+        return {}, None
+    r.raise_for_status()
+    payload = r.json()
+    content = base64.b64decode(payload["content"]).decode("utf-8")
+    return json.loads(content), payload["sha"]
+
+
+def save_remote_state(data, sha):
+    """Create or update the state file in the private data repo."""
+    url = f"https://api.github.com/repos/{DATA_REPO}/contents/{DATA_FILE_PATH}"
+    body = {
+        "message": "Update scope snapshot",
+        "content": base64.b64encode(json.dumps(data, indent=2).encode("utf-8")).decode("ascii"),
+        "branch": DATA_BRANCH,
+    }
+    if sha:
+        body["sha"] = sha
+    r = GH_SESSION.put(url, json=body, timeout=20)
+    r.raise_for_status()
+
+
 def main():
-    previous = {}
-    first_run = not os.path.exists(STATE_FILE)
-    if not first_run:
-        with open(STATE_FILE, "r") as f:
-            previous = json.load(f)
+    previous, sha = load_remote_state()
+    first_run = sha is None and not previous
 
     current = {}
     handles = get_all_programs()
@@ -93,8 +137,7 @@ def main():
                 current[handle] = previous[handle]  # Preserve old state on transient error
 
     if first_run:
-        with open(STATE_FILE, "w") as f:
-            json.dump(current, f, indent=2)
+        save_remote_state(current, sha)
         print(f"Baseline saved for {len(current)} programs.")
         return
 
@@ -118,8 +161,7 @@ def main():
                 msg += "**Removed:**\n" + "\n".join(f"- `{r}`" for r in sorted(removed))
             send_discord(msg)
 
-    with open(STATE_FILE, "w") as f:
-        json.dump(current, f, indent=2)
+    save_remote_state(current, sha)
 
 
 if __name__ == "__main__":
