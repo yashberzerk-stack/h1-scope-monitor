@@ -30,6 +30,6 @@ jobs:
           H1_USERNAME: ${{ secrets.H1_USERNAME }}
           H1_API_TOKEN: ${{ secrets.H1_API_TOKEN }}
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-          DATA_REPO: yashberzerk-stack/h1-scope-data
+          DATA_REPO: yashberzerk-stack/hackerone-scopes
           DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
         run: python3 h1_all_monitor.py
