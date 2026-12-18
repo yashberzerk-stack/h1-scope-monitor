@@ -95,15 +95,28 @@ def load_remote_state():
 
     Returns (data_dict, sha_or_None). sha is None only if the file truly
     doesn't exist yet (first-ever run) -- make sure you seeded it instead.
+
+    GitHub's Contents API only inlines base64 content for files under ~1MB;
+    larger files come back with an empty "content" field. So we fetch the
+    sha via the normal JSON response, then fetch the actual bytes via the
+    raw media type, which works regardless of file size.
     """
     url = f"https://api.github.com/repos/{DATA_REPO}/contents/{DATA_FILE_PATH}"
-    r = GH_SESSION.get(url, params={"ref": DATA_BRANCH}, timeout=20)
-    if r.status_code == 404:
+
+    meta = GH_SESSION.get(url, params={"ref": DATA_BRANCH}, timeout=20)
+    if meta.status_code == 404:
         return {}, None
-    r.raise_for_status()
-    payload = r.json()
-    content = base64.b64decode(payload["content"]).decode("utf-8")
-    return json.loads(content), payload["sha"]
+    meta.raise_for_status()
+    sha = meta.json()["sha"]
+
+    raw = GH_SESSION.get(
+        url,
+        params={"ref": DATA_BRANCH},
+        headers={"Accept": "application/vnd.github.raw+json"},
+        timeout=20,
+    )
+    raw.raise_for_status()
+    return json.loads(raw.text), sha
 
 
 def save_remote_state(data, sha):
